@@ -23,7 +23,7 @@
 
 | MySQL 语法 | PostgreSQL 转换结果 |
 | :--- | :--- |
-| `` `identifier` `` | `identifier`（去除反引号） |
+| `` `identifier` `` | `"identifier"`（反引号转双引号） |
 | `IFNULL(x, y)` | `COALESCE(x, y)` |
 | `DATE_FORMAT(expr, '%Y-%m-%d %H:%i:%s')` | `TO_CHAR(expr, 'YYYY-MM-DD HH24:MI:SS')` |
 | `DATE_ADD(expr, INTERVAL n SECOND)` | `(CAST(expr AS timestamp) + (n) * INTERVAL '1 SECOND')` |
@@ -138,13 +138,47 @@ xxl-job-postgresql-starter/
     │   ├── config/
     │   │   └── DataSourceConfig.java                 # 环境变量数据源配置
     │   └── interceptor/
-    │       └── MySqlCompatibilityInterceptor.java    # MySQL→PostgreSQL SQL 转换拦截器
+    │       ├── MySqlCompatibilityInterceptor.java    # MyBatis 拦截器入口（轻量委托）
+    │       ├── ConversionRuleRegistry.java            # Mapper 方法 → 转换器映射注册表
+    │       └── converter/
+    │           ├── SqlConverter.java                   # 转换器接口
+    │           ├── BacktickConverter.java              # 反引号转双引号
+    │           ├── IfNullConverter.java                # IFNULL → COALESCE
+    │           ├── DateFormatConverter.java            # DATE_FORMAT → TO_CHAR
+    │           ├── DateAddConverter.java               # DATE_ADD → INTERVAL 表达式
+    │           ├── NotExprConverter.java               # !(expr) → NOT (expr)
+    │           ├── LimitOffsetConverter.java           # LIMIT offset,count → OFFSET/LIMIT
+    │           └── OnDuplicateKeyConverter.java        # ON DUPLICATE KEY → ON CONFLICT
     └── resources/META-INF/spring/
         └── org.springframework.boot.autoconfigure.AutoConfiguration.imports
 ```
 
 ---
 
+## ✅ SQL 兼容性覆盖报告
+
+基于 xxl-job-admin `3.3.2` 版本全部 8 个 Mapper XML（50+ SQL 方法）逐一检查，结论如下：
+
+| Mapper | 方法数 | 需转换方法 | 覆盖状态 |
+| :--- | :---: | :--- | :---: |
+| `XxlJobInfoMapper` | 10 | `pageList`（LIMIT_OFFSET） | ✅ |
+| `XxlJobLogMapper` | 12 | `pageList` `findClearLogIds`（LIMIT_OFFSET）、`save` `updateTriggerInfo` `updateHandleInfo` `updateAlarmStatus`（BACKTICK）、`findLogReport`（IFNULL）、`findFailJobLogIds`（BACKTICK + NOT_EXPR） | ✅ |
+| `XxlJobGroupMapper` | 8 | `save` `update`（BACKTICK）、`pageList`（LIMIT_OFFSET） | ✅ |
+| `XxlJobRegistryMapper` | 6 | `findDead` `findAll`（DATE_ADD）、`registrySaveOrUpdate`（BACKTICK + ON_DUPLICATE） | ✅ |
+| `XxlJobLogReportMapper` | 3 | `saveOrUpdate`（BACKTICK + ON_DUPLICATE） | ✅ |
+| `XxlJobUserMapper` | 8 | `pageList`（LIMIT_OFFSET） | ✅ |
+| `XxlJobLogGlueMapper` | 4 | `save` `deleteByJobId`（BACKTICK）、`removeOld`（BACKTICK + LIMIT_OFFSET） | ✅ |
+| `XxlJobLockMapper` | 1 | 无（`FOR UPDATE` 为标准 SQL） | ✅ |
+
+> **补充说明**：
+> - 单参数 `LIMIT #{n}` 为 PostgreSQL 原生支持语法，无需转换。
+> - `CONCAT()` 函数、`BETWEEN ... AND ...`、`FOR UPDATE` 均为标准 SQL，两端兼容。
+> - `useGeneratedKeys="true"` 通过 PG JDBC 驱动的 `getGeneratedKeys()` 正常工作。
+> - Java 代码中无内嵌 MySQL 特有 SQL，所有 SQL 均在 Mapper XML 中定义。
+
+---
+
 ## 📜 License
 
 本项目基于 [GPLv3](https://www.gnu.org/licenses/gpl-3.0.html) 开源，与 XXL-JOB 保持一致。
+
